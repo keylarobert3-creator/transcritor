@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<script>
+// Libera o processamento em vários núcleos quando a página é aberta por um site (https).
+// Não faz nada quando o arquivo é aberto direto do computador. Desligado no iPhone/iPad.
+window.coi = { shouldRegister: () => !/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), quiet: true };
+</script>
+<script src="coi-serviceworker.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcritor de ligações</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#101418;--muted:#5b6570;--line:#dde2e7;--soft:#f4f6f8;--acc:#ffd84a;--ok:#1d7a46;--err:#b42318;--warn:#9a6700}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif}
+h1{font-size:clamp(26px,6vw,34px);line-height:1.1;margin:0 0 6px}
+h2{font-size:19px;margin:0 0 12px}
+main{max-width:1180px;margin:0 auto;padding:24px 18px 60px}
+section{border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:18px}
+button,select{font:inherit;font-size:15px;min-height:42px;border-radius:8px;border:1px solid var(--ink);background:#fff;color:var(--ink);padding:0 14px;cursor:pointer}
+button.pri{background:var(--ink);color:#fff}
+button.acc{background:var(--acc);border-color:#c9a400}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,select:focus-visible{outline:3px solid #2f6feb;outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.muted{color:var(--muted);font-size:14px}
+.ok{color:var(--ok)}.err{color:var(--err)}.warn{color:var(--warn)}
+label{font-size:15px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>Transcritor de ligações</h1>
+  <p class="muted" style="margin:0">Versão de teste. O áudio é transcrito <b>no próprio aparelho</b> (computador ou celular), dentro do navegador. As gravações não são enviadas a nenhum servidor; da internet vêm só a biblioteca e o modelo de voz, baixados uma vez.</p>
+</header>
+
+<style>
+#diag ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px}
+#diag li{background:var(--soft);border-radius:8px;padding:10px 12px;font-size:14px}
+#diag li b{display:block;font-size:13px;color:var(--muted);font-weight:600}
+</style>
+<section id="diag">
+  <div class="row" style="justify-content:space-between;margin-bottom:12px">
+    <h2 style="margin:0">1. Diagnóstico do aparelho</h2>
+    <button id="btnDiag">Verificar de novo</button>
+  </div>
+  <ul id="diagList"></ul>
+</section>
+
+<style>
+#cfg .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+#cfg .field{display:flex;flex-direction:column;gap:6px}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.seg button{min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.2;padding:4px 6px}
+.seg button small{font-size:12px;color:var(--muted);font-weight:400}
+.seg button[aria-checked=true]{background:var(--ink);color:#fff}.seg button[aria-checked=true] small{color:#d6dbe0}
+#perf table{width:100%;border-collapse:collapse;font-size:14px}#perf th,#perf td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}#perf th{color:var(--muted);font-weight:600}
+.scroll{overflow-x:auto}
+.warnbox{background:#fff6d6;border:1px solid #e3c35a;border-radius:8px;padding:10px 12px;margin-top:10px}
+#loadBar{height:10px;background:var(--soft);border-radius:6px;overflow:hidden;margin-top:10px}
+#loadBar i{display:block;height:100%;width:0;background:var(--ink)}
+</style>
+<section id="cfg">
+  <h2>2. Configuração</h2>
+  <div class="grid">
+    <div class="field">
+      <span>Velocidade</span>
+      <div class="seg" id="segSpeed" role="radiogroup" aria-label="Velocidade">
+        <button type="button" data-k="base" role="radio">Rápida<small>Whisper Base</small></button>
+        <button type="button" data-k="small" role="radio">Equilibrada<small>Whisper Small</small></button>
+        <button type="button" data-k="turbo" role="radio">Precisa<small>Whisper Large v3 Turbo</small></button>
+      </div>
+      <span id="speedHint" class="muted"></span>
+      <select id="selModel" hidden>
+        <option value="base">Base: rápido, menos preciso (~150 MB)</option>
+        <option value="small" selected>Small: equilibrado (~250–600 MB)</option>
+        <option value="turbo">Large v3 Turbo: o mais preciso (~1 GB; sem placa de vídeo fica bem lento)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="selLeft">Em áudio estéreo, o canal ESQUERDO é</label>
+      <select id="selLeft">
+        <option value="OPERADOR" selected>Operador (direito = cliente)</option>
+        <option value="CLIENTE">Cliente (direito = operador)</option>
+      </select>
+    </div>
+    <div class="field">
+      <span>Opções</span>
+      <label><input type="checkbox" id="chkTime"> Incluir minuto:segundo em cada fala</label>
+      <label><input type="checkbox" id="chkEcho" checked> Ignorar eco de um canal no outro</label>
+      <label><input type="checkbox" id="chkNorm" checked> Equalizar volume de cada fala</label>
+      <label><input type="checkbox" id="chkLight"> Modo leve: pausas para o computador respirar (mais lento, trava menos)</label>
+    </div>
+  </div>
+  <div class="field" style="margin-top:14px">
+    <label for="txtFix">Correções de termos (opcional): um por linha, no formato <b>como saiu => como deve ficar</b>. Só troca a palavra exata; o áudio original não é alterado.</label>
+    <textarea id="txtFix" rows="4" style="font:15px/1.5 inherit;border:1px solid var(--line);border-radius:8px;padding:10px" placeholder="dígio => Digio&#10;pasco a loto => Paschoalotto&#10;de sem rolo => Desenrola"></textarea>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <button id="btnLoad" class="pri">Carregar modelo</button>
+    <span id="loadMsg" class="muted">Modelo ainda não carregado.</span>
+  </div>
+  <div id="loadBar"><i></i></div>
+</section>
+
+<style>
+#files .drop{border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;margin-bottom:14px}
+#files .drop.on{border-color:var(--ink);background:var(--soft)}
+#list{display:flex;flex-direction:column;gap:8px}
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.item .name{font-weight:600;overflow-wrap:anywhere}
+.item .st{font-size:13px;color:var(--muted)}
+.item .bar{grid-column:1/-1;height:6px;background:var(--soft);border-radius:4px;overflow:hidden}
+.item .bar i{display:block;height:100%;width:0;background:var(--ink)}
+.item .act{display:flex;flex-wrap:wrap;gap:6px}
+.item .act button{min-height:36px;font-size:14px;padding:0 10px}
+.item.sel{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+</style>
+<section id="files">
+  <h2>3. Gravações</h2>
+  <div class="drop" id="drop">
+    <div class="row" style="justify-content:center">
+      <button id="btnFolder" class="acc">Selecionar pasta</button>
+      <button id="btnFiles">Selecionar arquivos</button>
+    </div>
+    <p id="mobileTip" class="muted" hidden style="margin:10px 0 0">No celular: toque em "Selecionar áudios", abra a pasta no app Arquivos/OneDrive e marque vários de uma vez. Mantenha esta tela aberta durante a transcrição; a tela não apaga sozinha enquanto processa.</p>
+    <p class="muted" style="margin:10px 0 0">ou arraste os áudios para cá · MP3, WAV, M4A (também OGG, AAC, FLAC, WEBM)</p>
+    <input type="file" id="inFolder" webkitdirectory multiple hidden>
+    <input type="file" id="inFiles" multiple accept=".mp3,.wav,.m4a,.ogg,.aac,.flac,.webm,.opus,audio/*" hidden>
+  </div>
+  <div class="row" style="justify-content:space-between;margin-bottom:12px">
+    <div class="row">
+      <button id="btnStart" class="pri" disabled>Iniciar transcrição</button>
+      <button id="btnStop" disabled>Parar após o atual</button>
+      <button id="btnClear">Limpar lista</button>
+    </div>
+    <div class="row">
+      <button id="btnZipTxt" disabled>Baixar todas (TXT, .zip)</button>
+      <button id="btnZipDoc" disabled>Baixar todas (Word, .zip)</button>
+    </div>
+  </div>
+  <p id="overall" class="muted" style="margin:0 0 10px">Nenhum arquivo selecionado.</p>
+  <div id="list"></div>
+</section>
+
+<style>
+#prev pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border-radius:8px;padding:14px;margin:0;font:15px/1.6 Consolas,"Cascadia Mono",monospace;max-height:70vh;overflow:auto}
+</style>
+<section id="perf">
+  <div class="row" style="justify-content:space-between;margin-bottom:10px">
+    <h2 style="margin:0">Desempenho</h2>
+    <div class="row"><button id="btnPerfCopy">Copiar relatório</button><button id="btnPerfCsv">Baixar CSV</button></div>
+  </div>
+  <div id="perfSum" class="muted" style="margin-bottom:8px">As medições aparecem aqui conforme as gravações forem concluídas.</div>
+  <div class="scroll"><table><thead><tr><th>Arquivo</th><th>Duração</th><th>Tempo gasto</th><th>Velocidade</th><th>Modelo</th><th>Processamento</th></tr></thead><tbody id="perfBody"></tbody></table></div>
+</section>
+
+<section id="prev">
+  <h2 id="prevTitle">4. Visualização</h2>
+  <pre id="prevText">Clique em "Ver" numa gravação concluída para ver a transcrição aqui.</pre>
+</section>
+
+<p class="muted">As transcrições ficam só nesta aba. Baixe antes de fechar a página. Revise sempre: o modelo pode errar palavras, e trechos marcados como [inaudível] precisam ser ouvidos.</p>
+</main>
+
+<script type="text/plain" id="workerSrc">
+const LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+let T = null, asr = null, device = null;
+let postMessage = (m) => self.postMessage(m);
+
+async function load(cfg){
+  if(!T) T = await import(LIB);
+  T.env.allowLocalModels = false;
+  try { await caches.open('transcritor-teste'); }
+  catch(e){ T.env.useBrowserCache = false; T.env.useWasmCache = false; postMessage({type:'note', text:'Cache do navegador indisponível: o modelo será baixado de novo a cada vez que a página for aberta.'}); }
+  const progress_callback = p => postMessage({type:'progress', p:{status:p.status, file:p.file, loaded:p.loaded, total:p.total}});
+  const tries = cfg.device === 'webgpu' ? [['webgpu', cfg.dtypeGpu], ['wasm', cfg.dtypeCpu]] : [['wasm', cfg.dtypeCpu]];
+  let lastErr = null;
+  for(const [dev, dtype] of tries){
+    try{
+      if(asr){ try{ await asr.dispose(); }catch(_){} asr = null; }
+      asr = await T.pipeline('automatic-speech-recognition', cfg.model, {device:dev, dtype, progress_callback});
+      device = dev;
+      let threads = 1; try{ threads = T.env.backends.onnx.wasm.numThreads || 1; }catch(_){}
+      postMessage({type:'ready', device:dev, threads: dev === 'webgpu' ? 0 : threads, coi: !!self.crossOriginIsolated});
+      return;
+    }catch(e){
+      lastErr = e;
+      postMessage({type:'note', text:'Falha ao carregar com ' + dev + ': ' + (e && e.message || e)});
+    }
+  }
+  throw lastErr;
+}
+
+async function run(id, pieces, pause){
+  const out = [];
+  for(let i=0;i<pieces.length;i++){
+    const r = await asr(pieces[i], {language:'portuguese', task:'transcribe', return_timestamps:true, chunk_length_s:30, stride_length_s:5});
+    out.push((r.chunks || [{text:r.text, timestamp:[0,null]}]).map(c => ({text:c.text, ts:c.timestamp})));
+    postMessage({type:'piece', id, i:i+1, n:pieces.length});
+    pieces[i] = null; // libera memória do trecho já transcrito
+    if(pause && !(typeof document !== 'undefined' && document.hidden)) await new Promise(r => setTimeout(r, pause));
+  }
+  postMessage({type:'done', id, results:out});
+}
+
+async function handle(m){
+  try{
+    if(m.type === 'load') await load(m.cfg);
+    else if(m.type === 'run') await run(m.id, m.pieces, m.pause || 0);
+  }catch(e){
+    postMessage({type:'error', id:m.id, stage:m.type, text:(e && e.message) || String(e)});
+  }
+}
+if(typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope){
+  self.onmessage = ev => handle(ev.data);
+  self.postMessage({type:'hello'});
+}
+return {handle, setPost: f => { postMessage = f; }};
+</script>
+
+<script>
+{
+/*PURE-START*/
+const SR = 16000, FRAME = 320, GAP_S = 1.0, PIECE_MAX_S = 29;
+
+function frameRms(x){
+  const n = Math.floor(x.length / FRAME), r = new Float32Array(n);
+  for(let f=0; f<n; f++){
+    let s = 0; const o = f*FRAME;
+    for(let k=0;k<FRAME;k++){ const v = x[o+k]; s += v*v; }
+    r[f] = Math.sqrt(s/FRAME);
+  }
+  return r;
+}
+function pct(arr, p){
+  const a = Array.from(arr).sort((x,y)=>x-y);
+  return a.length ? a[Math.min(a.length-1, Math.floor(p*a.length))] : 0;
+}
+function threshold(r){ return Math.max(pct(r,0.2)*2.5, pct(r,0.98)*0.05, 0.0015); }
+
+// Speech regions (seconds) for channel rms r; other = rms of the opposite channel (or null)
+function regions(r, other, echo){
+  const thr = threshold(r), thrO = other ? threshold(other) : 0;
+  const sp = new Uint8Array(r.length);
+  for(let f=0; f<r.length; f++){
+    let s = r[f] > thr;
+    if(s && other && echo && other[f] > thrO && r[f] < 0.2*other[f]) s = false;
+    sp[f] = s ? 1 : 0;
+  }
+  const fs = FRAME/SR, out = [];
+  let st = -1;
+  for(let f=0; f<=sp.length; f++){
+    if(f<sp.length && sp[f]){ if(st<0) st=f; }
+    else if(st>=0){ out.push([st*fs, f*fs]); st=-1; }
+  }
+  const merged = [];
+  for(const g of out){
+    const last = merged[merged.length-1];
+    if(last && g[0]-last[1] < 0.8) last[1] = g[1]; else merged.push(g.slice());
+  }
+  const dur = r.length*fs;
+  return merged.filter(g => g[1]-g[0] >= 0.25)
+               .map(g => [Math.max(0,g[0]-0.4), Math.min(dur,g[1]+0.4)])
+               .reduce((a,g)=>{ const l=a[a.length-1]; if(l && g[0]<=l[1]) l[1]=Math.max(l[1],g[1]); else a.push(g); return a; }, []);
+}
+
+// Pack regions into pieces of <= PIECE_MAX_S, with GAP_S of silence between regions
+function buildPieces(x, regs, norm){
+  const pieces = []; let cur = null;
+  const gap = Math.round(GAP_S*SR);
+  for(const [s,e] of regs){
+    const a = Math.floor(s*SR), b = Math.min(x.length, Math.ceil(e*SR)), len = b-a;
+    if(len <= 0) continue;
+    if(!cur || (cur.len + gap + len)/SR > PIECE_MAX_S){ cur = {parts:[], len:0, map:[]}; pieces.push(cur); }
+    else cur.len += gap;
+    cur.map.push({cs:cur.len/SR, ce:(cur.len+len)/SR, os:s});
+    cur.parts.push([a,b,cur.len]);
+    cur.len += len;
+  }
+  return pieces.map(p => {
+    const buf = new Float32Array(p.len);
+    for(const [a,b,off] of p.parts){
+      const seg = x.subarray(a,b);
+      let g = 1;
+      if(norm){
+        let s = 0, pk = 0;
+        for(let i=0;i<seg.length;i++){ const v = seg[i]; s += v*v; const av = v<0?-v:v; if(av>pk) pk = av; }
+        const rms = Math.sqrt(s/Math.max(1,seg.length));
+        if(rms > 0) g = Math.min(20, 0.1/rms);
+        if(pk*g > 0.98) g = 0.98/pk;
+      }
+      for(let i=0;i<seg.length;i++) buf[off+i] = seg[i]*g;
+    }
+    return {buf, map:p.map, dur:p.len/SR};
+  });
+}
+function mapTime(map, t){
+  let m = map[0];
+  for(const e of map){ if(t >= e.cs - GAP_S/2) m = e; else break; }
+  return m.os + Math.min(Math.max(t - m.cs, 0), m.ce - m.cs);
+}
+
+const HALLU = /amara\.org|legendas? (pela|por|da)|inscreva-se|obrigad[oa] por assistir|tradu[cç][aã]o e legendas|www\.|\.com\b|♪/i;
+
+// results: per piece list of {text, ts:[s,e]}; returns segments {spk, s, e, text}
+function toSegments(results, pieces, spk, regs){
+  const segs = [];
+  results.forEach((chunks, i) => {
+    const pc = pieces[i];
+    for(const c of chunks){
+      const text = (c.text||'').replace(/\s+/g,' ').trim();
+      if(!text || HALLU.test(text)) continue;
+      const s0 = c.ts && c.ts[0] != null ? c.ts[0] : 0;
+      const e0 = c.ts && c.ts[1] != null ? c.ts[1] : pc.dur;
+      segs.push({spk, s:mapTime(pc.map, s0), e:mapTime(pc.map, Math.max(s0, e0 - 0.01)), text});
+    }
+  });
+  // collapse identical consecutive repetitions (typical model loop)
+  const out = [];
+  for(const g of segs){
+    const l = out[out.length-1];
+    if(l && l.text.toLowerCase() === g.text.toLowerCase()){
+      l.rep = (l.rep||1)+1; l.e = Math.max(l.e, g.e); continue;
+    }
+    out.push(g);
+  }
+  for(const g of out) if(g.rep >= 3) g.text += ' [repetição suspeita: trecho repetido ' + g.rep + 'x pelo modelo, conferir no áudio]';
+  // flag speech regions with no text
+  for(const [s,e] of regs){
+    if(e - s < 1.2) continue;
+    const covered = out.some(g => g.s < e && g.e > s);
+    if(!covered) out.push({spk, s, e, text:'[inaudível]'});
+  }
+  return out;
+}
+
+function fmt(t){ t = Math.max(0, Math.floor(t)); return String(Math.floor(t/60)).padStart(2,'0') + ':' + String(t%60).padStart(2,'0'); }
+
+// segs: all speakers; labels: {0:'OPERADOR',1:'CLIENTE'} or {0:'FALA'}
+function renderLines(segs, labels, withTime){
+  const all = segs.slice().sort((a,b)=>a.s-b.s);
+  const turns = [];
+  for(const g of all){
+    const l = turns[turns.length-1];
+    if(l && l.spk === g.spk && g.s - l.e < 2.0 && g.text !== '[inaudível]' && !l.text.endsWith('[inaudível]')){
+      l.text += ' ' + g.text; l.e = Math.max(l.e, g.e);
+    } else turns.push({spk:g.spk, s:g.s, e:g.e, text:g.text});
+  }
+  return turns.map(t => ({label:labels[t.spk], time:withTime ? fmt(t.s) : '', text:t.text}));
+}
+/*PURE-END*/
+
+const $ = id => document.getElementById(id);
+const EXT = /\.(mp3|wav|m4a|ogg|aac|flac|webm|opus)$/i;
+const MODEL_NAME = {base:'Rápida (Whisper Base)', small:'Equilibrada (Whisper Small)', turbo:'Precisa (Whisper Large v3 Turbo)'};
+let batchStart = 0;
+const confirm2 = () => confirm('O modo Preciso sem placa de vídeo é muito pesado e pode travar o computador. Continuar mesmo assim?');
+const MODELS = {
+  base:  {id:'onnx-community/whisper-base',  gpu:{encoder_model:'fp32', decoder_model_merged:'q4'}, cpu:{encoder_model:'q8', decoder_model_merged:'q8'}},
+  small: {id:'onnx-community/whisper-small', gpu:{encoder_model:'fp32', decoder_model_merged:'q4'}, cpu:{encoder_model:'q8',   decoder_model_merged:'q8'}},
+  turbo: {id:'onnx-community/whisper-large-v3-turbo', gpu:{encoder_model:'fp16', decoder_model_merged:'q4'}, cpu:{encoder_model:'q8', decoder_model_merged:'q8'}}
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+let gpuOk = false, gpuF16 = false;
+let worker = null, ready = false, loadedKey = '', running = false, stopReq = false;
+const items = [];
+let selected = null;
+
+/* ---------- diagnóstico ---------- */
+async function diag(){
+  const rows = [];
+  const put = () => { $('diagList').innerHTML = rows.map(r => `<li><b>${esc(r[0])}</b><span class="${r[2]||''}">${esc(r[1])}</span></li>`).join(''); };
+  const ua = navigator.userAgent;
+  const br = /Edg\/(\d+)/.exec(ua) ? 'Edge ' + /Edg\/(\d+)/.exec(ua)[1] : /Chrome\/(\d+)/.exec(ua) ? 'Chrome ' + /Chrome\/(\d+)/.exec(ua)[1] : 'Outro navegador';
+  const brOk = /Edge|Chrome/.test(br) && +br.split(' ')[1] >= 113;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if(ios) rows.push(['Navegador', 'iPhone/iPad (Safari ou Chrome) — atualize para o iOS 26 ou mais recente', 'ok']);
+  else rows.push(['Navegador', br + (brOk ? ' — compatível' : ' — use Edge ou Chrome atualizado'), brOk ? 'ok' : 'warn']);
+  rows.push(['Placa de vídeo (WebGPU)', 'verificando…']);
+  rows.push(['Acesso à biblioteca (jsdelivr)', 'verificando…']);
+  rows.push(['Acesso ao modelo (Hugging Face)', 'verificando…']);
+  rows.push(['Processamento paralelo (CPU)', self.crossOriginIsolated ? 'ativo — usa até ' + Math.min(4, Math.ceil((navigator.hardwareConcurrency||2)/2)) + ' de ' + (navigator.hardwareConcurrency||'?') + ' núcleos' : 'inativo — aberto direto do arquivo usa 1 núcleo; pelo site (GitHub Pages) usa vários', self.crossOriginIsolated ? 'ok' : 'warn']);
+  rows.push(['Memória informada', navigator.deviceMemory ? '≥ ' + navigator.deviceMemory + ' GB' + (navigator.deviceMemory < 8 ? ' — prefira o modelo Base' : '') : 'não informada', navigator.deviceMemory && navigator.deviceMemory < 8 ? 'warn' : '']);
+  put();
+  try{
+    const ad = navigator.gpu ? await navigator.gpu.requestAdapter() : null;
+    gpuOk = !!ad; gpuF16 = !!(ad && ad.features && ad.features.has('shader-f16'));
+  }catch(e){ gpuOk = false; }
+  rows[1] = ['Placa de vídeo (WebGPU)', gpuOk ? 'disponível — transcrição mais rápida' + (gpuF16 ? '' : ' (sem fp16: Turbo indisponível)') : 'indisponível — vai usar o processador (mais lento)', gpuOk ? 'ok' : 'warn'];
+  if(!gpuOk && $('selModel').value === 'turbo') $('selModel').value = 'small';
+  put();
+  const probe = async (url) => { try{ const r = await fetch(url, {cache:'no-store'}); return r.ok; }catch(e){ return false; } };
+  const [cdn, hf] = await Promise.all([
+    probe('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/package.json'),
+    probe('https://huggingface.co/onnx-community/whisper-base/resolve/main/config.json')
+  ]);
+  rows[2] = ['Acesso à biblioteca (jsdelivr)', cdn ? 'liberado' : 'bloqueado pela rede', cdn ? 'ok' : 'err'];
+  rows[3] = ['Acesso ao modelo (Hugging Face)', hf ? 'liberado' : 'bloqueado pela rede — os arquivos do modelo precisariam vir de uma pasta local', hf ? 'ok' : 'err'];
+  put();
+}
+
+/* ---------- modelo ---------- */
+const prog = {};
+function onLoadProgress(p){
+  if(p.file && p.total){ prog[p.file] = [p.loaded||0, p.total]; }
+  const v = Object.values(prog), L = v.reduce((a,x)=>a+x[0],0), Tt = v.reduce((a,x)=>a+x[1],0);
+  if(Tt){
+    $('loadBar').firstElementChild.style.width = (100*L/Tt).toFixed(1) + '%';
+    $('loadMsg').textContent = 'Baixando/carregando modelo… ' + (L/1048576).toFixed(0) + ' de ' + (Tt/1048576).toFixed(0) + ' MB';
+  }
+}
+// Engine: tries a background worker; if the browser/company policy blocks it, runs inside the page.
+let engineMode = '';
+function localEngine(){
+  const api = new Function($('workerSrc').textContent)();
+  const ch = new MessageChannel(); ch.port1.onmessage = ev => onEngineMsg(ev.data);
+  api.setPost(m => ch.port2.postMessage(m)); // não sofre a lentidão de abas em segundo plano
+  engineMode = 'página';
+  return {postMessage: (m) => { api.handle(m); }};
+}
+let allowPage = false;
+function askPageMode(){
+  $('loadMsg').innerHTML = '<div class="warnbox"><b>O navegador bloqueou o processamento em segundo plano.</b> Dá para transcrever dentro da própria página, mas a tela e o navegador podem travar enquanto cada trecho é processado. Abrir a ferramenta pelo site (GitHub Pages) costuma resolver.<div class="row" style="margin-top:8px"><button id="btnPage">Processar na página mesmo assim</button></div></div>';
+  $('btnPage').onclick = () => { allowPage = true; worker = null; triedLocal = true; $('loadMsg').textContent = 'Iniciando na página…'; (running ? Promise.resolve() : startAll()); };
+}
+function ensureWorker(){
+  if(worker) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false, w = null;
+    const fallback = (why) => {
+      if(settled) return; settled = true;
+      try{ w && w.terminate(); }catch(_){}
+      console.log('[transcritor] processamento em segundo plano indisponível:', why);
+      if(allowPage){ worker = localEngine(); resolve(); }
+      else { askPageMode(); reject(new Error('segundo plano bloqueado')); }
+    };
+    try{
+      const blob = new Blob(['(function(){' + $('workerSrc').textContent + '\n})();'], {type:'text/javascript'});
+      w = new Worker(URL.createObjectURL(blob));
+    }catch(e){ return fallback(e.message); }
+    w.onerror = e => { if(!settled){ e.preventDefault && e.preventDefault(); fallback(e.message || 'erro ao criar'); } else { $('loadMsg').innerHTML = '<span class="err">Erro no processamento: ' + esc(e.message || 'sem detalhes') + '</span>'; if(pending.load){ pending.load.rej(new Error('worker')); pending.load = null; } if(pending.run){ pending.run.rej(new Error(e.message || 'erro no processamento')); pending.run = null; } } };
+    w.onmessage = ev => {
+      if(ev.data && ev.data.type === 'hello' && !settled){ settled = true; worker = w; engineMode = 'segundo plano'; resolve(); return; }
+      onEngineMsg(ev.data);
+    };
+    setTimeout(() => fallback('sem resposta'), 4000);
+  });
+}
+function onEngineMsg(m){
+  {
+    if(m.type === 'progress') onLoadProgress(m.p);
+    else if(m.type === 'note') console.log('[transcritor]', m.text), $('loadMsg').textContent = m.text;
+    else if(m.type === 'ready'){
+      ready = true;
+      $('loadBar').firstElementChild.style.width = '100%';
+      engineInfo = m.device === 'webgpu' ? 'GPU (placa de vídeo)' : ('CPU · ' + (m.threads > 1 ? m.threads + ' núcleos em paralelo' : '1 núcleo'));
+      $('loadMsg').innerHTML = '<span class="ok">Modelo pronto · ' + esc(engineInfo) + ' · ' + (engineMode === 'página' ? 'na página' : 'em segundo plano') + '.</span>' +
+        (m.device !== 'webgpu' && !m.coi ? ' <span class="muted">Aberto direto do arquivo, o navegador só deixa usar 1 núcleo. Pelo site (GitHub Pages) ele usa até 4.</span>' : '') +
+        (engineMode === 'página' ? ' <span class="muted">A tela pode travar durante cada trecho.</span>' : '');
+      if(pending.load){ pending.load.res(); pending.load = null; }
+      refresh();
+    }
+    else if(m.type === 'error' && m.stage === 'load' && engineMode === 'segundo plano' && !triedLocal && /import|module|worker/i.test(m.text)){
+      try{ worker.terminate(); }catch(_){} worker = null; ready = false;
+      if(pending.load){ pending.load.rej(new Error(m.text)); pending.load = null; }
+      askPageMode();
+    }
+    else if(m.type === 'error' && m.stage === 'load'){
+      $('loadMsg').innerHTML = '<span class="err">Não foi possível carregar o modelo: ' + esc(m.text) + '</span>' + (/fetch/i.test(m.text) ? ' <span class="muted">(a rede não deixou baixar os arquivos do modelo; veja o diagnóstico acima)</span>' : '');
+      if(pending.load){ pending.load.rej(new Error(m.text)); pending.load = null; }
+    }
+    else if(m.type === 'piece' && pending.run && pending.run.id === m.id) pending.run.onPiece(m.i, m.n);
+    else if(m.type === 'done' && pending.run && pending.run.id === m.id){ pending.run.res(m.results); pending.run = null; }
+    else if(m.type === 'error' && pending.run){ pending.run.rej(new Error(m.text)); pending.run = null; }
+  }
+}
+const pending = {load:null, run:null};
+let triedLocal = false, lastLoad = null, engineInfo = '';
+async function loadModel(){
+  const key = $('selModel').value;
+  if(ready && loadedKey === key) return;
+  $('loadMsg').textContent = 'Iniciando…';
+  await ensureWorker();
+  ready = false; loadedKey = key;
+  for(const k in prog) delete prog[k];
+  $('loadBar').firstElementChild.style.width = '0';
+  $('loadMsg').textContent = 'Preparando… (a primeira vez pode levar alguns minutos)';
+  const M = MODELS[key];
+  return await new Promise((res, rej) => {
+    pending.load = {res, rej};
+    lastLoad = {type:'load', cfg:{model:M.id, device:(gpuOk && !(key === 'turbo' && !gpuF16)) ? 'webgpu' : 'wasm', dtypeGpu:M.gpu, dtypeCpu:M.cpu}};
+    worker.postMessage(lastLoad);
+  });
+}
+function transcribePieces(id, bufs, onPiece){
+  return new Promise((res, rej) => {
+    pending.run = {id, res, rej, onPiece};
+    const pause = $('chkLight').checked ? 1500 : 0;
+    if(engineMode === 'página') worker.postMessage({type:'run', id, pieces:bufs, pause});
+    else worker.postMessage({type:'run', id, pieces:bufs, pause}, bufs.map(b => b.buffer));
+  });
+}
+
+/* ---------- arquivos ---------- */
+function addFiles(list){
+  let n = 0;
+  for(const f of list){
+    if(!EXT.test(f.name)) continue;
+    const rel = f.webkitRelativePath || f.name;
+    if(items.some(it => it.rel === rel && it.size === f.size)) continue;
+    items.push({id:items.length + '_' + Date.now(), file:f, size:f.size, rel, name:f.name, status:'na fila', pct:0, result:null, swap:false});
+    n++;
+  }
+  renderList(); refresh();
+  return n;
+}
+// guarda as transcrições prontas no navegador, para não perder se a página recarregar
+function persist(){
+  try{ localStorage.setItem('transcritor_res', JSON.stringify(items.filter(i => i.result).map(i => ({rel:i.rel, name:i.name, size:i.size, swap:i.swap, status:i.status, result:i.result})))); }catch(_){}
+}
+function restore(){
+  try{
+    const a = JSON.parse(localStorage.getItem('transcritor_res') || '[]');
+    for(const r of a) items.push({id:'r' + items.length, file:null, size:r.size, rel:r.rel, name:r.name, status:r.status + ' · recuperado', pct:100, result:r.result, swap:r.swap});
+  }catch(_){}
+}
+function base(name){ return name.replace(/\.[^.]+$/, ''); }
+
+function renderList(){
+  $('list').innerHTML = items.map((it, i) => `
+    <div class="item${selected === it ? ' sel' : ''}" data-i="${i}">
+      <div><div class="name">${esc(it.rel)}</div><div class="st ${it.err ? 'err' : ''}">${esc(it.status)}</div></div>
+      <div class="act">${it.result ? `
+        <button data-a="ver">Ver</button><button data-a="txt">TXT</button><button data-a="doc">Word</button>
+        ${it.result.stereo ? '<button data-a="swap" title="Trocar operador e cliente">Inverter</button>' : ''}` : ''}</div>
+      <div class="bar"><i style="width:${it.pct}%"></i></div>
+    </div>`).join('');
+}
+function updItem(it){
+  const i = items.indexOf(it), el = $('list').querySelector(`[data-i="${i}"]`);
+  if(!el) return renderList();
+  el.querySelector('.st').textContent = it.status;
+  el.querySelector('.st').className = 'st' + (it.err ? ' err' : '');
+  el.querySelector('.bar i').style.width = it.pct + '%';
+}
+function refresh(){
+  const done = items.filter(i => i.result).length, todo = items.filter(i => !i.result && !i.err).length;
+  $('btnStart').disabled = running || !todo;
+  $('btnStop').disabled = !running;
+  $('btnZipTxt').disabled = $('btnZipDoc').disabled = !done;
+  const fin = items.filter(i => i.result), bytes = fin.reduce((a,i)=>a+i.size,0), secs = fin.reduce((a,i)=>a+i.result.secs,0);
+  const left = items.filter(i => !i.result && !i.err).reduce((a,i)=>a+i.size,0);
+  const eta = bytes && left ? ` · tempo restante estimado: ~${Math.max(1, Math.round(left*secs/bytes/60))} min` : '';
+  $('overall').textContent = items.length ? `${items.length} arquivo(s) · ${done} concluído(s) · ${items.filter(i=>i.err).length} com erro · ${todo} pendente(s)${eta}` : 'Nenhum arquivo selecionado.';
+}
+
+async function decode(file){
+  const ab = await file.arrayBuffer();
+  let audio;
+  try{ audio = await new OfflineAudioContext(1, 1, SR).decodeAudioData(ab.slice(0)); }
+  catch(e){
+    // alguns navegadores (Safari) não decodificam direto em 16 kHz: decodifica normal e reamostra
+    const AC = window.AudioContext || window.webkitAudioContext, ac = new AC();
+    const raw = await new Promise((res, rej) => { const pr = ac.decodeAudioData(ab, res, rej); if(pr && pr.then) pr.then(res, rej); });
+    try{ ac.close(); }catch(_){}
+    const ratio = raw.sampleRate / SR, len = Math.floor(raw.length / ratio), data = [];
+    for(let c=0; c<raw.numberOfChannels; c++){
+      const x = raw.getChannelData(c), y = new Float32Array(len), w = Math.max(1, Math.round(ratio));
+      for(let i=0;i<len;i++){ const s = Math.floor(i*ratio); let a = 0, n = 0; for(let k=0;k<w && s+k<x.length;k++){ a += x[s+k]; n++; } y[i] = n ? a/n : 0; }
+      data.push(y);
+    }
+    audio = {numberOfChannels:data.length, duration:raw.duration, getChannelData:c => data[c]};
+  }
+  const chs = [];
+  for(let c=0; c<Math.min(2, audio.numberOfChannels); c++){
+    // filtro passa-alta (~100 Hz): tira zumbido e ruído grave da linha
+    const x = audio.getChannelData(c), y = new Float32Array(x.length), k = 0.962;
+    let py = 0, px = 0;
+    for(let i=0;i<x.length;i++){ py = k*(py + x[i] - px); px = x[i]; y[i] = py; }
+    chs.push(y);
+  }
+  let stereo = chs.length === 2;
+  if(stereo){
+    let d = 0, s = 0; const a = chs[0], b = chs[1], step = Math.max(1, Math.floor(a.length/200000));
+    for(let i=0;i<a.length;i+=step){ d += Math.abs(a[i]-b[i]); s += Math.abs(a[i]) + Math.abs(b[i]); }
+    if(s === 0 || d/s < 0.05) stereo = false;
+  }
+  if(!stereo && chs.length === 2){
+    const m = new Float32Array(chs[0].length);
+    for(let i=0;i<m.length;i++) m[i] = (chs[0][i] + chs[1][i]) / 2;
+    return {stereo:false, chs:[m], dur:audio.duration};
+  }
+  return {stereo, chs, dur:audio.duration};
+}
+
+async function processItem(it, pre){
+  const t0 = performance.now();
+  it.err = false; it.status = 'lendo o áudio…'; it.pct = 2; updItem(it);
+  let d;
+  try{ d = await (pre || decode(it.file)); }
+  catch(e){ it.err = true; it.status = 'erro: não foi possível ler este formato de áudio'; it.pct = 0; updItem(it); return; }
+  const echo = $('chkEcho').checked;
+  const rms = d.chs.map(frameRms);
+  const regs = d.chs.map((_, c) => regions(rms[c], d.stereo ? rms[1-c] : null, echo));
+  const pieces = d.chs.map((x, c) => buildPieces(x, regs[c], $('chkNorm').checked));
+  const total = pieces.reduce((a,p)=>a+p.length, 0) || 1;
+  let done = 0;
+  const segs = [];
+  for(let c=0; c<d.chs.length; c++){
+    if(!pieces[c].length) continue;
+    const label = d.stereo ? (c === 0 ? 'canal esquerdo' : 'canal direito') : 'áudio';
+    const res = await transcribePieces(it.id + '_' + c, pieces[c].map(p => p.buf), (i) => {
+      it.pct = Math.round(5 + 95 * (done + i) / total);
+      it.status = `transcrevendo ${label}… ${it.pct}%`; updItem(it);
+    });
+    done += pieces[c].length;
+    segs.push(...toSegments(res, pieces[c], c, regs[c]));
+  }
+  const secs = (performance.now() - t0) / 1000;
+  const speech = regs.reduce((a, r) => a + r.reduce((b, g) => b + g[1] - g[0], 0), 0);
+  it.result = {stereo:d.stereo, segs, dur:d.dur, secs, model:loadedKey, engine:engineInfo, speech};
+  it.pct = 100;
+  it.file = null; // libera a referência ao arquivo já concluído
+  setTimeout(persist, 0);
+  it.status = `concluído · áudio ${fmt(d.dur)} · transcrito em ${fmt(secs)} · ${(d.dur/Math.max(secs,0.1)).toFixed(1)}x o tempo real · ${MODEL_NAME[loadedKey]} · ${engineInfo}` + (d.stereo ? '' : ' · mono: falantes não separados');
+  renderPerf();
+  renderList();
+}
+
+async function startAll(){
+  if(running) return;
+  if($('selModel').value === 'turbo' && !(gpuOk && gpuF16) && !confirm2()) return;
+  running = true; stopReq = false; refresh();
+  const queue = () => items.filter(x => !x.result && !x.err && x.file);
+  // lê o primeiro áudio enquanto o modelo carrega
+  let pre = null, preFor = queue()[0] || null;
+  if(preFor) pre = decode(preFor.file); if(pre) pre.catch(() => {});
+  try{ await loadModel(); }
+  catch(e){ running = false; refresh(); return; }
+  batchStart = performance.now();
+  // pede ao navegador para não congelar/adormecer a aba enquanto processa
+  let releaseLock = null, wake = null;
+  const getWake = async () => { try{ if(navigator.wakeLock && !document.hidden) wake = await navigator.wakeLock.request('screen'); }catch(_){} };
+  const onVis = () => { if(!document.hidden && running) getWake(); };
+  getWake(); document.addEventListener('visibilitychange', onVis);
+  try{ if(navigator.locks) navigator.locks.request('transcritor-processando', () => new Promise(r => { releaseLock = r; })); }catch(_){}
+  for(const it of items){
+    if(stopReq) break;
+    if(it.result || it.err) continue;
+    if(!it.file) continue;
+    if($('chkLight').checked && !document.hidden && items.some(x => x !== it && x.result)) await new Promise(r => setTimeout(r, 3000));
+    const mine = preFor === it ? pre : null;
+    // já começa a ler o próximo áudio enquanto este é transcrito
+    const nxt = queue().find(x => x !== it);
+    preFor = nxt || null; pre = nxt ? decode(nxt.file) : null; if(pre) pre.catch(() => {});
+    try{ await processItem(it, mine); }
+    catch(e){ it.err = true; it.status = 'erro: ' + e.message; it.pct = 0; updItem(it); }
+    refresh();
+    if(!selected && it.result) show(it);
+  }
+  if(releaseLock) releaseLock();
+  document.removeEventListener('visibilitychange', onVis); try{ wake && wake.release(); }catch(_){}
+  running = false; refresh();
+}
+
+/* ---------- saída ---------- */
+function labelsFor(it){
+  if(!it.result.stereo) return {0:'FALA'};
+  const left = $('selLeft').value, other = left === 'OPERADOR' ? 'CLIENTE' : 'OPERADOR';
+  return it.swap ? {0:other, 1:left} : {0:left, 1:other};
+}
+function fixes(){
+  return ($('txtFix').value || '').split(/\n/).map(l => l.split(/=>|→/)).filter(a => a.length === 2 && a[0].trim() && a[1].trim())
+    .map(([a,b]) => [new RegExp('(^|[^\\p{L}\\p{N}])' + a.trim().replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + '(?=$|[^\\p{L}\\p{N}])', 'giu'), b.trim()]);
+}
+function lines(it){
+  const fx = fixes();
+  return renderLines(it.result.segs, labelsFor(it), $('chkTime').checked).map(l => {
+    let t = l.text; for(const [re, b] of fx) t = t.replace(re, (m, pre) => pre + b);
+    return {...l, text:t};
+  });
+}
+function header(it){
+  const r = it.result, L = labelsFor(it);
+  return [
+    'Arquivo: ' + it.name,
+    'Duração: ' + fmt(r.dur) + ' | ' + (r.stereo ? `Estéreo (esquerdo = ${L[0]}, direito = ${L[1]})` : 'Mono — operador e cliente não puderam ser separados automaticamente'),
+    'Transcrição automática (modelo Whisper ' + r.model + '). Revisar trechos marcados como [inaudível] ou [repetição suspeita].' + (fixes().length ? ' Nomes/termos ajustados pela lista de correções.' : '')
+  ];
+}
+function toTxt(it){
+  return header(it).join('\n') + '\n' + '-'.repeat(60) + '\n\n' +
+    lines(it).map(l => (l.time ? '[' + l.time + '] ' : '') + l.label + ': ' + l.text).join('\n') + '\n';
+}
+function show(it){
+  selected = it;
+  $('prevTitle').textContent = '4. Visualização — ' + it.name;
+  $('prevText').textContent = toTxt(it);
+  renderList();
+}
+
+let zipLib = null;
+function getZip(){
+  if(window.JSZip) return Promise.resolve(window.JSZip);
+  if(zipLib) return zipLib;
+  zipLib = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.crossOrigin = 'anonymous';
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+    s.onload = () => res(window.JSZip);
+    s.onerror = () => { zipLib = null; rej(new Error('Não foi possível carregar o gerador de Word/ZIP (cdnjs bloqueado?)')); };
+    document.head.appendChild(s);
+  });
+  return zipLib;
+}
+const xe = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+const run = (t, b) => `<w:r>${b ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${xe(t)}</w:t></w:r>`;
+async function toDocx(it){
+  const Z = await getZip(), z = new Z();
+  const h = header(it);
+  const paras = [
+    `<w:p><w:pPr><w:spacing w:after="80"/></w:pPr>${run(h[0], true)}</w:p>`,
+    ...h.slice(1).map(t => `<w:p><w:pPr><w:spacing w:after="80"/></w:pPr><w:r><w:rPr><w:color w:val="5B6570"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${xe(t)}</w:t></w:r></w:p>`),
+    '<w:p/>',
+    ...lines(it).map(l => `<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>${l.time ? run('[' + l.time + '] ', false) : ''}${run(l.label + ': ', true)}${run(l.text, false)}</w:p>`)
+  ];
+  z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  z.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + paras.join('') +
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>');
+  return z.generateAsync({type:'blob', mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+}
+function save(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const txtBlob = it => new Blob(['﻿' + toTxt(it).replace(/\n/g, '\r\n')], {type:'text/plain;charset=utf-8'});
+async function zipAll(kind){
+  try{
+    const Z = await getZip(), z = new Z(), used = new Set();
+    for(const it of items.filter(i => i.result)){
+      let n = base(it.name), k = 2;
+      while(used.has(n)) n = base(it.name) + ' (' + (k++) + ')';
+      used.add(n);
+      z.file(n + (kind === 'txt' ? '.txt' : '.docx'), kind === 'txt' ? txtBlob(it) : await toDocx(it));
+    }
+    save(await z.generateAsync({type:'blob'}), 'transcricoes_' + (kind === 'txt' ? 'txt' : 'word') + '.zip');
+  }catch(e){ $('overall').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+}
+
+/* ---------- eventos ---------- */
+$('btnDiag').onclick = diag;
+$('btnLoad').onclick = () => loadModel().catch(() => {});
+$('selModel').onchange = () => { if(ready) $('loadMsg').textContent = 'Modelo alterado: será carregado ao iniciar.'; ready = false; };
+$('btnFolder').onclick = () => $('inFolder').click();
+$('btnFiles').onclick = () => $('inFiles').click();
+$('inFolder').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+$('inFiles').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('on'); };
+drop.ondragleave = () => drop.classList.remove('on');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); addFiles(e.dataTransfer.files); };
+$('btnStart').onclick = startAll;
+$('btnStop').onclick = () => { stopReq = true; $('btnStop').disabled = true; };
+$('btnClear').onclick = () => { if(running) return; items.length = 0; try{ localStorage.removeItem('transcritor_res'); }catch(_){} selected = null; $('prevText').textContent = ''; renderList(); refresh(); };
+$('btnZipTxt').onclick = () => zipAll('txt');
+$('btnZipDoc').onclick = () => zipAll('doc');
+const rerender = () => { if(selected) show(selected); };
+$('chkTime').onchange = rerender; $('selLeft').onchange = rerender;
+try{ $('txtFix').value = localStorage.getItem('transcritor_fix') || ''; }catch(_){}
+$('txtFix').oninput = () => { try{ localStorage.setItem('transcritor_fix', $('txtFix').value); }catch(_){} rerender(); };
+$('list').onclick = async e => {
+  const b = e.target.closest('button'); if(!b) return;
+  const it = items[+b.closest('.item').dataset.i]; if(!it || !it.result) return;
+  const a = b.dataset.a;
+  if(a === 'ver') show(it);
+  else if(a === 'txt') save(txtBlob(it), base(it.name) + '.txt');
+  else if(a === 'doc'){ try{ save(await toDocx(it), base(it.name) + '.docx'); }catch(err){ it.status = err.message; it.err = true; updItem(it); } }
+  else if(a === 'swap'){ it.swap = !it.swap; show(it); persist(); }
+};
+window.addEventListener('beforeunload', e => { if(items.some(i => i.result)){ e.preventDefault(); e.returnValue = ''; } });
+
+const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if(isMobile){
+  $('btnFolder').hidden = true;
+  $('btnFiles').textContent = 'Selecionar áudios'; $('btnFiles').className = 'acc';
+  $('chkLight').checked = false;
+  $('mobileTip').hidden = false;
+}
+restore();
+/* ---------- velocidade e desempenho ---------- */
+const HINT = {base:'Mais rápida. Erra mais em nomes, números e fala baixa.', small:'Bom equilíbrio para a maioria das ligações.', turbo:'Mais precisa. Precisa de placa de vídeo; sem ela fica muito lenta.'};
+function setSpeed(k){
+  $('selModel').value = k;
+  for(const b of $('segSpeed').children) b.setAttribute('aria-checked', b.dataset.k === k ? 'true' : 'false');
+  $('speedHint').textContent = HINT[k];
+  try{ localStorage.setItem('transcritor_speed', k); }catch(_){}
+  $('selModel').onchange();
+}
+$('segSpeed').onclick = e => { const b = e.target.closest('button'); if(b) setSpeed(b.dataset.k); };
+function perfRows(){
+  return items.filter(i => i.result && i.result.secs).map(i => {
+    const r = i.result;
+    return {name:i.name, dur:r.dur, secs:r.secs, x:r.dur/Math.max(r.secs,0.1), model:MODEL_NAME[r.model] || r.model, eng:r.engine || ''};
+  });
+}
+function renderPerf(){
+  const rows = perfRows();
+  $('perfBody').innerHTML = rows.map(r => `<tr><td>${esc(r.name)}</td><td>${fmt(r.dur)}</td><td>${fmt(r.secs)}</td><td>${r.x.toFixed(1)}x</td><td>${esc(r.model)}</td><td>${esc(r.eng)}</td></tr>`).join('');
+  if(!rows.length) return;
+  const D = rows.reduce((a,r)=>a+r.dur,0), S = rows.reduce((a,r)=>a+r.secs,0);
+  $('perfSum').textContent = `${rows.length} gravação(ões) · ${fmt(D)} de áudio · ${fmt(S)} de transcrição · média de ${(D/S).toFixed(1)}x o tempo real (1 minuto de áudio em ~${Math.round(60*S/D)} s).`;
+}
+function perfText(){
+  const rows = perfRows();
+  return ['Arquivo\tDuração\tTempo gasto\tVelocidade\tModelo\tProcessamento', ...rows.map(r => [r.name, fmt(r.dur), fmt(r.secs), r.x.toFixed(1)+'x', r.model, r.eng].join('\t')), '', $('perfSum').textContent].join('\n');
+}
+$('btnPerfCopy').onclick = async () => { try{ await navigator.clipboard.writeText(perfText()); $('btnPerfCopy').textContent = 'Copiado'; setTimeout(()=>$('btnPerfCopy').textContent='Copiar relatório', 1500); }catch(_){} };
+$('btnPerfCsv').onclick = () => {
+  const rows = perfRows(), q = s => '"' + String(s).replace(/"/g,'""') + '"';
+  const csv = ['arquivo;duracao_s;tempo_s;velocidade_x;modelo;processamento', ...rows.map(r => [q(r.name), r.dur.toFixed(1), r.secs.toFixed(1), r.x.toFixed(2), q(r.model), q(r.eng)].join(';'))].join('\r\n');
+  save(new Blob(['\ufeff' + csv], {type:'text/csv;charset=utf-8'}), 'desempenho_transcricao.csv');
+};
+let sp = 'small'; try{ sp = localStorage.getItem('transcritor_speed') || 'small'; }catch(_){}
+setSpeed(MODELS[sp] ? sp : 'small');
+renderPerf();
+
+diag();
+renderList(); refresh();
+}
+</script>
+</body>
+</html>
